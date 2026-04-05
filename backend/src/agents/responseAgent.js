@@ -1,4 +1,5 @@
 const { askClaude } = require('../utils/claudeClient');
+const { safeParseJson } = require('../utils/parseJson');
 const { getRecentMessages } = require('../services/messageService');
 const { getLatestAnalysis } = require('../services/analysisService');
 const logger = require('../utils/logger');
@@ -25,12 +26,19 @@ Regras:
 - NUNCA invente informações sobre preços ou produtos específicos`;
 
 async function suggestResponse(leadId, leadName = null) {
-  const [messages, analysis] = await Promise.all([
-    getRecentMessages(leadId, 10),
-    getLatestAnalysis(leadId),
-  ]);
+  let messages, analysis;
 
-  if (!messages.length) return null;
+  try {
+    [messages, analysis] = await Promise.all([
+      getRecentMessages(leadId, 10),
+      getLatestAnalysis(leadId),
+    ]);
+  } catch (err) {
+    logger.error('Erro ao buscar dados para sugestão', { leadId, error: err.message });
+    return null;
+  }
+
+  if (!messages?.length) return null;
 
   const conversationText = messages
     .map((m) => `[${m.direction === 'inbound' ? 'LEAD' : 'VENDEDOR'}]: ${m.content}`)
@@ -39,11 +47,10 @@ async function suggestResponse(leadId, leadName = null) {
   const context = [
     `Histórico da conversa:\n${conversationText}`,
     analysis ? `\nAnálise do lead:\n${JSON.stringify({
-      intent: analysis.intent,
-      urgency: analysis.urgency,
-      sentiment: analysis.sentiment,
-      objections: analysis.objections,
-      score: analysis.score,
+      intent: analysis.intent || 'desconhecido',
+      urgency: analysis.urgency || 3,
+      sentiment: analysis.sentiment || 'neutro',
+      objections: analysis.objections || [],
     })}` : '',
     leadName ? `\nNome do lead: ${leadName}` : '',
   ].join('');
@@ -53,13 +60,15 @@ async function suggestResponse(leadId, leadName = null) {
     temperature: 0.4,
   });
 
-  try {
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    return JSON.parse(jsonMatch[0]);
-  } catch {
-    logger.error('Falha ao parsear sugestão de resposta', { text, leadId });
-    return null;
-  }
+  const parsed = safeParseJson(text, `responseAgent:${leadId}`);
+  if (!parsed) return null;
+
+  return {
+    suggested_response: parsed.suggested_response || '',
+    tone: parsed.tone || 'profissional',
+    strategy: parsed.strategy || '',
+    auto_send: parsed.auto_send === true,
+  };
 }
 
 module.exports = { suggestResponse };

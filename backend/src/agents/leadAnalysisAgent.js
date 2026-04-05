@@ -1,4 +1,5 @@
 const { askClaude } = require('../utils/claudeClient');
+const { safeParseJson } = require('../utils/parseJson');
 const { getRecentMessages } = require('../services/messageService');
 const { saveAnalysis } = require('../services/analysisService');
 const { updateLeadScore } = require('../services/leadService');
@@ -40,25 +41,21 @@ async function analyzeLeadMessage(leadId, clientId, messageId) {
     temperature: 0.2,
   });
 
-  let parsed;
-  try {
-    // Extrai JSON da resposta (pode vir com markdown)
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    parsed = JSON.parse(jsonMatch[0]);
-  } catch {
-    logger.error('Falha ao parsear resposta do Claude', { text, leadId });
-    return null;
-  }
+  const parsed = safeParseJson(text, `leadAnalysis:${leadId}`);
+  if (!parsed) return null;
 
-  // Salva a análise
   const analysis = await saveAnalysis(leadId, clientId, messageId, {
-    ...parsed,
+    intent: parsed.intent || null,
+    product_interest: parsed.product_interest || null,
+    urgency: typeof parsed.urgency === 'number' ? Math.min(5, Math.max(1, parsed.urgency)) : 3,
+    sentiment: parsed.sentiment || 'neutro',
+    objections: Array.isArray(parsed.objections) ? parsed.objections : [],
+    summary: parsed.summary || '',
     tokens_used: tokensUsed,
     raw_response: raw,
   });
 
-  // Atualiza score do lead
-  if (parsed.score !== undefined) {
+  if (typeof parsed.score === 'number') {
     await updateLeadScore(leadId, parsed.score);
   }
 

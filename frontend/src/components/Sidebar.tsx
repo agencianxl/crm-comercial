@@ -2,7 +2,8 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, Users, MessageSquare, BarChart3, CheckSquare } from 'lucide-react';
+import { LayoutDashboard, Users, MessageSquare, BarChart3, CheckSquare, LogOut } from 'lucide-react';
+import { useAuth } from '@/lib/auth';
 
 const links = [
   { href: '/', label: 'Dashboard', icon: LayoutDashboard },
@@ -14,6 +15,7 @@ const links = [
 
 export default function Sidebar() {
   const pathname = usePathname();
+  const { user, logout } = useAuth();
 
   return (
     <aside className="w-64 bg-sidebar-bg text-sidebar-text flex flex-col min-h-screen">
@@ -41,6 +43,21 @@ export default function Sidebar() {
       </nav>
 
       <div className="p-4 border-t border-white/10">
+        {user && (
+          <div className="flex items-center justify-between mb-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium truncate">{user.name}</p>
+              <p className="text-xs opacity-50 capitalize">{user.role}</p>
+            </div>
+            <button
+              onClick={logout}
+              className="p-1.5 hover:bg-white/10 rounded-lg opacity-60 hover:opacity-100"
+              title="Sair"
+            >
+              <LogOut size={16} />
+            </button>
+          </div>
+        )}
         <p className="text-xs opacity-40">CRM Comercial v1.0</p>
       </div>
     </aside>

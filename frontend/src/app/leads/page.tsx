@@ -1,35 +1,47 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import Link from 'next/link';
 import { Search, Filter, ChevronRight } from 'lucide-react';
 import { fetchLeads } from '@/lib/api';
+import type { Lead } from '@/lib/types';
 import { STATUS_LABELS, STATUS_COLORS, formatPhone, timeAgo } from '@/lib/utils';
 
-const STATUSES = ['', 'novo', 'em_contato', 'proposta', 'fechado', 'perdido'];
-
 export default function LeadsPage() {
-  const [leads, setLeads] = useState<any[]>([]);
+  const [leads, setLeads] = useState<Lead[]>([]);
   const [total, setTotal] = useState(0);
   const [status, setStatus] = useState('');
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState('');
+  const [searchDebounced, setSearchDebounced] = useState('');
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
+  // Debounce da busca
   useEffect(() => {
-    setLoading(true);
-    fetchLeads({ status: status || undefined, page })
-      .then((res) => { setLeads(res.leads); setTotal(res.total); })
-      .catch(console.error)
-      .finally(() => setLoading(false));
-  }, [status, page]);
+    const timer = setTimeout(() => setSearchDebounced(search), 400);
+    return () => clearTimeout(timer);
+  }, [search]);
 
-  const filtered = search
-    ? leads.filter((l) =>
-        l.name?.toLowerCase().includes(search.toLowerCase()) ||
-        l.phone?.includes(search)
-      )
-    : leads;
+  const loadLeads = useCallback(() => {
+    setLoading(true);
+    setError('');
+    fetchLeads({
+      status: status || undefined,
+      search: searchDebounced || undefined,
+      page,
+    })
+      .then((res) => { setLeads(res.leads); setTotal(res.total); })
+      .catch((err) => setError(err.message))
+      .finally(() => setLoading(false));
+  }, [status, searchDebounced, page]);
+
+  useEffect(() => { loadLeads(); }, [loadLeads]);
+
+  // Reset page ao mudar filtro/busca
+  useEffect(() => { setPage(1); }, [status, searchDebounced]);
+
+  const totalPages = Math.ceil(total / 20);
 
   return (
     <div>
@@ -54,22 +66,26 @@ export default function LeadsPage() {
           <Filter size={16} className="text-gray-400" />
           <select
             value={status}
-            onChange={(e) => { setStatus(e.target.value); setPage(1); }}
+            onChange={(e) => setStatus(e.target.value)}
             className="border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
           >
             <option value="">Todos</option>
-            {STATUSES.filter(Boolean).map((s) => (
-              <option key={s} value={s}>{STATUS_LABELS[s]}</option>
+            {Object.entries(STATUS_LABELS).map(([k, v]) => (
+              <option key={k} value={k}>{v}</option>
             ))}
           </select>
         </div>
       </div>
 
+      {error && (
+        <div className="mb-4 p-3 bg-red-50 text-red-700 rounded-lg text-sm">{error}</div>
+      )}
+
       {/* Lista */}
       <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
         {loading ? (
           <div className="p-8 text-center text-gray-400">Carregando...</div>
-        ) : filtered.length === 0 ? (
+        ) : leads.length === 0 ? (
           <div className="p-8 text-center text-gray-400">Nenhum lead encontrado</div>
         ) : (
           <table className="w-full">
@@ -85,7 +101,7 @@ export default function LeadsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-100">
-              {filtered.map((lead) => (
+              {leads.map((lead) => (
                 <tr key={lead.id} className="hover:bg-gray-50 transition-colors">
                   <td className="px-6 py-4">
                     <span className="font-medium">{lead.name || 'Sem nome'}</span>
@@ -130,7 +146,7 @@ export default function LeadsPage() {
       </div>
 
       {/* Paginacao */}
-      {total > 20 && (
+      {totalPages > 1 && (
         <div className="flex justify-center gap-2 mt-4">
           <button
             onClick={() => setPage((p) => Math.max(1, p - 1))}
@@ -139,10 +155,12 @@ export default function LeadsPage() {
           >
             Anterior
           </button>
-          <span className="px-4 py-2 text-sm text-gray-500">Pagina {page}</span>
+          <span className="px-4 py-2 text-sm text-gray-500">
+            Pagina {page} de {totalPages}
+          </span>
           <button
             onClick={() => setPage((p) => p + 1)}
-            disabled={filtered.length < 20}
+            disabled={page >= totalPages}
             className="px-4 py-2 text-sm border rounded-lg disabled:opacity-50 hover:bg-gray-50"
           >
             Proxima

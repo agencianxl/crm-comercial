@@ -22,7 +22,7 @@ async function createTask(leadId, clientId, { type, note, dueAt = null, assigned
   return data;
 }
 
-async function listTasks(clientId, { status = 'pending', page = 1, limit = 20 } = {}) {
+async function listTasks(clientId, { status = null, page = 1, limit = 20 } = {}) {
   let query = supabase
     .from('tasks')
     .select('*, lead:leads(id, name, phone)', { count: 'exact' })
@@ -35,7 +35,19 @@ async function listTasks(clientId, { status = 'pending', page = 1, limit = 20 } 
   const { data, count, error } = await query;
   if (error) throw error;
 
-  return { tasks: data, total: count, page, limit };
+  return { tasks: data || [], total: count, page, limit };
+}
+
+async function listTasksByLead(leadId, clientId) {
+  const { data, error } = await supabase
+    .from('tasks')
+    .select('*')
+    .eq('lead_id', leadId)
+    .eq('client_id', clientId)
+    .order('created_at', { ascending: false });
+
+  if (error) throw error;
+  return { tasks: data || [], total: (data || []).length };
 }
 
 async function completeTask(taskId) {
@@ -75,4 +87,4 @@ async function getPendingTasksDue(clientId) {
   return data || [];
 }
 
-module.exports = { createTask, listTasks, completeTask, cancelTask, getPendingTasksDue };
+module.exports = { createTask, listTasks, listTasksByLead, completeTask, cancelTask, getPendingTasksDue };

@@ -1,4 +1,5 @@
 const { askClaude } = require('../utils/claudeClient');
+const { safeParseJson } = require('../utils/parseJson');
 const { createTask } = require('../services/taskService');
 const { getLatestAnalysis } = require('../services/analysisService');
 const logger = require('../utils/logger');
@@ -42,24 +43,21 @@ async function generateTasks(leadId, clientId) {
     temperature: 0.1,
   });
 
-  let parsed;
-  try {
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    parsed = JSON.parse(jsonMatch[0]);
-  } catch {
-    logger.error('Falha ao parsear tasks do Claude', { text, leadId });
-    return [];
-  }
+  const parsed = safeParseJson(text, `taskCreation:${leadId}`);
+  if (!parsed) return [];
 
+  const taskList = Array.isArray(parsed.tasks) ? parsed.tasks.slice(0, 2) : [];
   const created = [];
-  for (const task of parsed.tasks || []) {
-    const dueAt = task.due_in_hours
-      ? new Date(Date.now() + task.due_in_hours * 60 * 60 * 1000).toISOString()
-      : null;
+
+  for (const task of taskList) {
+    const validTypes = ['follow_up', 'alert', 'callback', 'custom'];
+    const type = validTypes.includes(task.type) ? task.type : 'custom';
+    const dueHours = typeof task.due_in_hours === 'number' && task.due_in_hours > 0 ? task.due_in_hours : null;
+    const dueAt = dueHours ? new Date(Date.now() + dueHours * 60 * 60 * 1000).toISOString() : null;
 
     const saved = await createTask(leadId, clientId, {
-      type: task.type,
-      note: task.note,
+      type,
+      note: task.note || 'Task criada por IA',
       dueAt,
       createdByAgent: 'task_creation_agent',
     });

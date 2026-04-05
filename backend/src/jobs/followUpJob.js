@@ -1,13 +1,11 @@
 const { supabase } = require('../utils/supabaseClient');
-const { getLeadsForFollowUp } = require('../services/leadService');
+const { getLeadsForFollowUp, updateLead } = require('../services/leadService');
 const { suggestResponse } = require('../agents/responseAgent');
 const { sendAndSaveMessage } = require('../services/messageService');
-const { updateLead } = require('../services/leadService');
 const { logEvent } = require('../services/eventService');
 const logger = require('../utils/logger');
 
 async function runFollowUpJob() {
-  // Busca todos os clients ativos
   const { data: clients } = await supabase
     .from('clients')
     .select('id')
@@ -22,24 +20,29 @@ async function runFollowUpJob() {
 
     for (const lead of leads) {
       try {
-        // Gera sugestão de resposta
         const suggestion = await suggestResponse(lead.id, lead.name);
 
         if (suggestion?.auto_send && suggestion.suggested_response) {
-          // Envia automaticamente se auto_send = true
-          await sendAndSaveMessage(lead.id, client.id, lead.phone, suggestion.suggested_response);
-          await updateLead(lead.id, { follow_up_sent: true });
+          try {
+            await sendAndSaveMessage(lead.id, client.id, lead.phone, suggestion.suggested_response);
 
-          await logEvent(client.id, {
-            type: 'auto_follow_up_sent',
-            leadId: lead.id,
-            payload: { response: suggestion.suggested_response },
-          });
+            // Marca follow_up_sent apenas se o envio foi bem sucedido
+            await updateLead(lead.id, { follow_up_sent: true });
 
-          totalSent++;
-          logger.info('Follow-up automático enviado', { leadId: lead.id, phone: lead.phone });
+            await logEvent(client.id, {
+              type: 'auto_follow_up_sent',
+              leadId: lead.id,
+              payload: { response: suggestion.suggested_response },
+            });
+
+            totalSent++;
+            logger.info('Follow-up automático enviado', { leadId: lead.id, phone: lead.phone });
+          } catch (sendErr) {
+            logger.error('Falha ao enviar follow-up', { leadId: lead.id, error: sendErr.message });
+            // NÃO marca follow_up_sent - vai tentar novamente na próxima execução
+          }
         } else {
-          // Marca como follow_up necessário mas não envia
+          // Marca como verificado mas não envia
           await updateLead(lead.id, { follow_up_sent: true });
           logger.info('Follow-up marcado (não automático)', { leadId: lead.id });
         }

@@ -1,65 +1,98 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useRef, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
-import { ArrowLeft, Send, Sparkles, Phone, Tag, Activity } from 'lucide-react';
+import { ArrowLeft, Send, Sparkles, Phone, Tag, Activity, Loader2, RefreshCw } from 'lucide-react';
 import { fetchLead, fetchMessages, fetchAnalysis, sendMessage, suggestResponse, updateLead } from '@/lib/api';
+import type { Lead, Message, Analysis, AISuggestion } from '@/lib/types';
 import { STATUS_LABELS, STATUS_COLORS, formatPhone, timeAgo } from '@/lib/utils';
 
 export default function LeadDetailPage() {
   const params = useParams();
   const router = useRouter();
   const id = params.id as string;
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const [lead, setLead] = useState<any>(null);
-  const [messages, setMessages] = useState<any[]>([]);
-  const [analyses, setAnalyses] = useState<any[]>([]);
+  const [lead, setLead] = useState<Lead | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [analyses, setAnalyses] = useState<Analysis[]>([]);
   const [newMsg, setNewMsg] = useState('');
-  const [suggestion, setSuggestion] = useState<any>(null);
+  const [suggestion, setSuggestion] = useState<AISuggestion | null>(null);
   const [loadingSuggestion, setLoadingSuggestion] = useState(false);
   const [sending, setSending] = useState(false);
+  const [error, setError] = useState('');
   const [tab, setTab] = useState<'conversa' | 'analise'>('conversa');
 
-  useEffect(() => {
-    Promise.all([fetchLead(id), fetchMessages(id), fetchAnalysis(id)])
-      .then(([l, m, a]) => { setLead(l); setMessages(m.messages); setAnalyses(a); })
-      .catch(console.error);
+  const loadData = useCallback(() => {
+    Promise.all([
+      fetchLead(id).catch(() => null),
+      fetchMessages(id).catch(() => ({ messages: [] })),
+      fetchAnalysis(id).catch(() => []),
+    ]).then(([l, m, a]) => {
+      if (l) setLead(l);
+      setMessages(m.messages || []);
+      setAnalyses(a || []);
+    });
   }, [id]);
+
+  useEffect(() => { loadData(); }, [loadData]);
+
+  // Polling de mensagens a cada 10s
+  useEffect(() => {
+    const interval = setInterval(() => {
+      fetchMessages(id)
+        .then((m) => setMessages(m.messages || []))
+        .catch(() => {});
+    }, 10000);
+    return () => clearInterval(interval);
+  }, [id]);
+
+  // Scroll para ultima mensagem
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages]);
 
   const handleSend = async () => {
     if (!newMsg.trim() || sending) return;
     setSending(true);
+    setError('');
     try {
       await sendMessage(id, newMsg);
       setNewMsg('');
+      setSuggestion(null);
       const m = await fetchMessages(id);
-      setMessages(m.messages);
-    } catch (err) {
-      console.error(err);
+      setMessages(m.messages || []);
+    } catch (err: any) {
+      setError(err.message);
     }
     setSending(false);
   };
 
   const handleSuggest = async () => {
     setLoadingSuggestion(true);
+    setError('');
     try {
       const s = await suggestResponse(id);
       setSuggestion(s);
       if (s?.suggested_response) setNewMsg(s.suggested_response);
-    } catch (err) {
-      console.error(err);
+    } catch (err: any) {
+      setError(err.message);
     }
     setLoadingSuggestion(false);
   };
 
   const handleStatusChange = async (newStatus: string) => {
-    await updateLead(id, { status: newStatus });
-    setLead({ ...lead, status: newStatus });
+    try {
+      const updated = await updateLead(id, { status: newStatus } as any);
+      setLead((prev) => prev ? { ...prev, status: updated.status } : prev);
+    } catch (err: any) {
+      setError(err.message);
+    }
   };
 
   if (!lead) return <div className="animate-pulse h-96 bg-gray-100 rounded-xl" />;
 
-  const latestAnalysis = analyses[0];
+  const latestAnalysis = analyses[0] || null;
 
   return (
     <div>
@@ -89,6 +122,10 @@ export default function LeadDetailPage() {
         </select>
       </div>
 
+      {error && (
+        <div className="mb-4 p-3 bg-red-50 text-red-700 rounded-lg text-sm">{error}</div>
+      )}
+
       <div className="grid grid-cols-3 gap-6">
         {/* Conversa / Analise */}
         <div className="col-span-2">
@@ -108,6 +145,13 @@ export default function LeadDetailPage() {
               }`}
             >
               Analise IA
+            </button>
+            <button
+              onClick={loadData}
+              className="ml-auto p-2 text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded-lg"
+              title="Atualizar"
+            >
+              <RefreshCw size={16} />
             </button>
           </div>
 
@@ -135,13 +179,14 @@ export default function LeadDetailPage() {
                     </p>
                   </div>
                 ))}
+                <div ref={messagesEndRef} />
               </div>
 
               {/* Input */}
               <div className="border-t p-4">
                 {suggestion && (
                   <div className="mb-2 p-2 bg-purple-50 rounded-lg text-xs text-purple-700">
-                    <strong>Estrategia IA:</strong> {suggestion.strategy} | Tom: {suggestion.tone}
+                    <strong>Estrategia IA:</strong> {suggestion.strategy || '-'} | Tom: {suggestion.tone || '-'}
                   </div>
                 )}
                 <div className="flex gap-2">
@@ -151,13 +196,13 @@ export default function LeadDetailPage() {
                     className="p-2.5 bg-purple-100 text-purple-700 rounded-lg hover:bg-purple-200 disabled:opacity-50"
                     title="Sugestao IA"
                   >
-                    <Sparkles size={18} />
+                    {loadingSuggestion ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
                   </button>
                   <input
                     type="text"
                     value={newMsg}
                     onChange={(e) => setNewMsg(e.target.value)}
-                    onKeyDown={(e) => e.key === 'Enter' && handleSend()}
+                    onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && handleSend()}
                     placeholder="Digite uma mensagem..."
                     className="flex-1 border rounded-lg px-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-primary"
                   />
@@ -166,7 +211,7 @@ export default function LeadDetailPage() {
                     disabled={!newMsg.trim() || sending}
                     className="p-2.5 bg-primary text-white rounded-lg hover:bg-primary-hover disabled:opacity-50"
                   >
-                    <Send size={18} />
+                    {sending ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} />}
                   </button>
                 </div>
               </div>
@@ -189,7 +234,7 @@ export default function LeadDetailPage() {
                   </div>
                   {a.objections?.length > 0 && (
                     <div className="flex gap-1 flex-wrap">
-                      {a.objections.map((obj: string, i: number) => (
+                      {a.objections.map((obj, i) => (
                         <span key={i} className="px-2 py-0.5 bg-red-50 text-red-600 rounded text-xs">{obj}</span>
                       ))}
                     </div>
@@ -229,8 +274,8 @@ export default function LeadDetailPage() {
                 <Activity size={14} /> Ultima Analise IA
               </h3>
               <div className="space-y-2 text-sm">
-                <div><strong>Intencao:</strong> {latestAnalysis.intent}</div>
-                <div><strong>Sentimento:</strong> {latestAnalysis.sentiment}</div>
+                <div><strong>Intencao:</strong> {latestAnalysis.intent || '-'}</div>
+                <div><strong>Sentimento:</strong> {latestAnalysis.sentiment || '-'}</div>
                 <div><strong>Urgencia:</strong> {'*'.repeat(latestAnalysis.urgency || 0)} ({latestAnalysis.urgency}/5)</div>
                 <div><strong>Produto:</strong> {latestAnalysis.product_interest || '-'}</div>
               </div>
@@ -243,7 +288,7 @@ export default function LeadDetailPage() {
               <Tag size={14} /> Tags
             </h3>
             <div className="flex flex-wrap gap-1">
-              {lead.tags?.length > 0 ? lead.tags.map((tag: string) => (
+              {lead.tags?.length > 0 ? lead.tags.map((tag) => (
                 <span key={tag} className="px-2 py-1 bg-gray-100 rounded text-xs">{tag}</span>
               )) : <span className="text-xs text-gray-400">Sem tags</span>}
             </div>

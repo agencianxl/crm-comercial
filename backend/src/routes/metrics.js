@@ -1,70 +1,66 @@
 const { Router } = require('express');
 const { supabase } = require('../utils/supabaseClient');
-const { AppError } = require('../utils/errors');
+const { requireClient } = require('../middleware/auth');
 
 const router = Router();
 
-function getClientId(req) {
-  const clientId = req.headers['x-client-id'];
-  if (!clientId) throw new AppError('Header x-client-id obrigatório', 401);
-  return clientId;
-}
+router.use(requireClient);
 
-// GET /api/metrics/dashboard - Métricas gerais do dashboard
+// GET /api/metrics/dashboard
 router.get('/dashboard', async (req, res) => {
-  const clientId = getClientId(req);
+  const clientId = req.clientId;
 
-  const [leadsResult, tasksResult, messagesResult] = await Promise.all([
-    // Contagem de leads por status
-    supabase
+  // Leads por status via SQL
+  const { data: leadStats } = await supabase.rpc('get_lead_stats', { p_client_id: clientId }).maybeSingle();
+
+  // Fallback se a function nao existir: query manual
+  let leadsByStatus = {};
+  let totalLeads = 0;
+
+  if (leadStats) {
+    leadsByStatus = leadStats.by_status || {};
+    totalLeads = leadStats.total || 0;
+  } else {
+    const { data: leads } = await supabase
       .from('leads')
-      .select('status', { count: 'exact' })
-      .eq('client_id', clientId),
+      .select('status')
+      .eq('client_id', clientId);
 
-    // Tasks pendentes
+    for (const lead of leads || []) {
+      leadsByStatus[lead.status] = (leadsByStatus[lead.status] || 0) + 1;
+      totalLeads++;
+    }
+  }
+
+  const [tasksResult, messagesResult] = await Promise.all([
     supabase
       .from('tasks')
-      .select('*', { count: 'exact' })
+      .select('*', { count: 'exact', head: true })
       .eq('client_id', clientId)
       .eq('status', 'pending'),
-
-    // Total de mensagens hoje
     supabase
       .from('messages')
-      .select('direction', { count: 'exact' })
+      .select('direction')
       .eq('client_id', clientId)
       .gte('created_at', new Date(new Date().setHours(0, 0, 0, 0)).toISOString()),
   ]);
 
-  // Agrupa leads por status
-  const leadsByStatus = {};
-  for (const lead of leadsResult.data || []) {
-    leadsByStatus[lead.status] = (leadsByStatus[lead.status] || 0) + 1;
-  }
-
-  // Contagem de mensagens por direção
   const messagesToday = { inbound: 0, outbound: 0 };
   for (const msg of messagesResult.data || []) {
     messagesToday[msg.direction] = (messagesToday[msg.direction] || 0) + 1;
   }
 
   res.json({
-    leads: {
-      byStatus: leadsByStatus,
-      total: leadsResult.count || 0,
-    },
-    tasks: {
-      pending: tasksResult.count || 0,
-    },
+    leads: { byStatus: leadsByStatus, total: totalLeads },
+    tasks: { pending: tasksResult.count || 0 },
     messagesToday,
   });
 });
 
-// GET /api/metrics/leads-over-time - Leads criados ao longo do tempo
+// GET /api/metrics/leads-over-time
 router.get('/leads-over-time', async (req, res) => {
-  const clientId = getClientId(req);
+  const clientId = req.clientId;
   const days = parseInt(req.query.days) || 30;
-
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
   const { data, error } = await supabase
@@ -76,7 +72,6 @@ router.get('/leads-over-time', async (req, res) => {
 
   if (error) throw error;
 
-  // Agrupa por dia
   const byDay = {};
   for (const lead of data || []) {
     const day = lead.created_at.slice(0, 10);
@@ -88,9 +83,9 @@ router.get('/leads-over-time', async (req, res) => {
   res.json(Object.values(byDay));
 });
 
-// GET /api/metrics/conversion-rate - Taxa de conversão
+// GET /api/metrics/conversion-rate
 router.get('/conversion-rate', async (req, res) => {
-  const clientId = getClientId(req);
+  const clientId = req.clientId;
 
   const { count: total } = await supabase
     .from('leads')

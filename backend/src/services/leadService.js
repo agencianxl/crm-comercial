@@ -3,7 +3,6 @@ const logger = require('../utils/logger');
 const { NotFoundError } = require('../utils/errors');
 
 async function findOrCreateLead(clientId, phone, name = null) {
-  // Busca lead existente pelo telefone
   const { data: existing } = await supabase
     .from('leads')
     .select('*')
@@ -13,7 +12,6 @@ async function findOrCreateLead(clientId, phone, name = null) {
 
   if (existing) return existing;
 
-  // Cria novo lead
   const { data: lead, error } = await supabase
     .from('leads')
     .insert({ client_id: clientId, phone, name, status: 'novo' })
@@ -26,18 +24,20 @@ async function findOrCreateLead(clientId, phone, name = null) {
   return lead;
 }
 
-async function getLeadById(leadId) {
-  const { data, error } = await supabase
+async function getLeadById(leadId, clientId = null) {
+  let query = supabase
     .from('leads')
     .select('*, assigned_user:users(id, name, email)')
-    .eq('id', leadId)
-    .single();
+    .eq('id', leadId);
 
+  if (clientId) query = query.eq('client_id', clientId);
+
+  const { data, error } = await query.single();
   if (error || !data) throw new NotFoundError('Lead');
   return data;
 }
 
-async function listLeads(clientId, { status, assignedTo, page = 1, limit = 20 } = {}) {
+async function listLeads(clientId, { status, assignedTo, search, page = 1, limit = 20 } = {}) {
   let query = supabase
     .from('leads')
     .select('*, assigned_user:users(id, name)', { count: 'exact' })
@@ -47,6 +47,7 @@ async function listLeads(clientId, { status, assignedTo, page = 1, limit = 20 } 
 
   if (status) query = query.eq('status', status);
   if (assignedTo) query = query.eq('assigned_to', assignedTo);
+  if (search) query = query.or(`name.ilike.%${search}%,phone.ilike.%${search}%`);
 
   const { data, count, error } = await query;
   if (error) throw error;
@@ -64,6 +65,16 @@ async function updateLead(leadId, updates) {
 
   if (error) throw error;
   return data;
+}
+
+async function deleteLead(leadId, clientId) {
+  const { error } = await supabase
+    .from('leads')
+    .delete()
+    .eq('id', leadId)
+    .eq('client_id', clientId);
+
+  if (error) throw error;
 }
 
 async function updateLeadScore(leadId, score) {
@@ -91,6 +102,7 @@ module.exports = {
   getLeadById,
   listLeads,
   updateLead,
+  deleteLead,
   updateLeadScore,
   getLeadsForFollowUp,
 };

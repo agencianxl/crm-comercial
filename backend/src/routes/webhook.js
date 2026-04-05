@@ -5,15 +5,15 @@ const { analyzeLeadMessage } = require('../agents/leadAnalysisAgent');
 const { generateTasks } = require('../agents/taskCreationAgent');
 const { logEvent } = require('../services/eventService');
 const { supabase } = require('../utils/supabaseClient');
+const { validateWebhook } = require('../middleware/auth');
 const logger = require('../utils/logger');
 
 const router = Router();
 
-// Webhook da Evolution API (WhatsApp)
-router.post('/webhook/messages', async (req, res) => {
+// Webhook da Evolution API (WhatsApp) - com validacao de secret
+router.post('/webhook/messages', validateWebhook, async (req, res) => {
   const payload = req.body;
 
-  // Evolution API envia diferentes tipos de evento
   if (payload.event !== 'messages.upsert') {
     return res.json({ status: 'ignored' });
   }
@@ -31,7 +31,7 @@ router.post('/webhook/messages', async (req, res) => {
   const instance = payload.instance;
 
   if (!phone || !content) {
-    return res.json({ status: 'no_content' });
+    return res.status(400).json({ status: 'no_content' });
   }
 
   logger.info('Webhook recebido', { phone, instance, contentLength: content.length });
@@ -44,7 +44,9 @@ router.post('/webhook/messages', async (req, res) => {
     .eq('active', true)
     .single();
 
-  if (!client) {
+  const clientId = client?.id;
+
+  if (!clientId) {
     // Fallback: usa o primeiro client ativo (modo single-tenant)
     const { data: fallbackClient } = await supabase
       .from('clients')
@@ -55,39 +57,35 @@ router.post('/webhook/messages', async (req, res) => {
 
     if (!fallbackClient) {
       logger.warn('Nenhum client encontrado para a instância', { instance });
-      return res.json({ status: 'no_client' });
+      return res.status(404).json({ status: 'no_client' });
     }
 
     return processIncomingMessage(fallbackClient.id, phone, content, pushName, res);
   }
 
-  return processIncomingMessage(client.id, phone, content, pushName, res);
+  return processIncomingMessage(clientId, phone, content, pushName, res);
 });
 
 async function processIncomingMessage(clientId, phone, content, pushName, res) {
-  // 1. Encontra ou cria o lead
   const lead = await findOrCreateLead(clientId, phone, pushName);
 
-  // 2. Atualiza status se for novo
   if (lead.status === 'novo') {
     await updateLead(lead.id, { status: 'em_contato' });
   }
 
-  // 3. Salva a mensagem
   const message = await saveMessage(lead.id, clientId, {
     direction: 'inbound',
     content,
     sentBy: phone,
   });
 
-  // 4. Loga o evento
   await logEvent(clientId, {
     type: 'message_received',
     leadId: lead.id,
     payload: { phone, contentLength: content.length },
   });
 
-  // 5. Análise assíncrona com IA (não bloqueia a resposta)
+  // Análise assíncrona com IA (não bloqueia a resposta)
   analyzeAndCreateTasks(lead.id, clientId, message.id).catch((err) => {
     logger.error('Erro na análise assíncrona', { error: err.message, leadId: lead.id });
   });
@@ -100,8 +98,7 @@ async function analyzeAndCreateTasks(leadId, clientId, messageId) {
   await generateTasks(leadId, clientId);
 }
 
-// Webhook status (Evolution API envia status de conexão)
-router.post('/webhook/status', (req, res) => {
+router.post('/webhook/status', validateWebhook, (req, res) => {
   logger.info('Webhook status', { body: req.body });
   res.json({ status: 'ok' });
 });
